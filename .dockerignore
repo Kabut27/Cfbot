@@ -1,0 +1,13 @@
+.env
+.env.*
+data/
+backups/
+.git/
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+.DS_Store
+*.log
+*.tar.gz
+*.zip

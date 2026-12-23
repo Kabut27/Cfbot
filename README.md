@@ -1,18 +1,78 @@
 # AWS Control Bot — CloudFront & EC2 Manager (v5 Ultra Modular)
 
-Bot ya Telegram ya kisasa (UI Themes, Health Score Badges, Tree Cards, Colored Progress Bars & Sparklines) ya kusimamia **AWS CloudFront**, **EC2**, **Free Tier**, na **Usalama** kwenye accounts nyingi.
+Bot ya Telegram ya kusimamia **AWS CloudFront**, **EC2**, **Free Tier**, na **Usalama** kwenye accounts nyingi, ndani ya **Docker** (au `systemd + venv`).
 
-## Vipengele vya v5 Ultra
-- **🎨 UI Themes & Health Score:** Chagua kati ya **🎨 Classic Pro**, **💎 Minimalist**, na **🌈 High-Contrast** kwenye *Settings*, pamoja na **Health Score Badges** (`🟢 A+ Safi` hadi `🔴 D Hatari`) na timestamps (`⏱ Live / Cache`).
-- **☁️ CloudFront Full Pro:** Data + 10M Requests, 7-day Sparklines, **🔮 Traffic Forecasting**, 🩺 Origin & Edge Latency Tester, 📋 1-Click Clone, Multi-Origin Failover & 🤖 Smart 5xx Auto-Failover, HTTP/3, Read Timeout, Custom Headers, Geo Restriction, WAF WebACL, ACM SSL (Issued + Pending), Purge (Quota + Custom Paths), Backup/Restore.
-- **🖥 EC2 Full Pro:** Multi-Region Scan, Start Auto-DNS Prompt, **⏰ Auto-Schedule (Sleep/Wake Timer EAT)**, Multi-SG Paginated Firewall (🔒 1-Click Lock-to-CF + TCP/UDP + Presets + Custom IP/CIDR), Elastic IP, Snapshots (Create & Delete), Launch Templates, na SSM (Presets + Custom Bash).
-- **🛡 Built-in Free Tier (EC2 750h & EBS 30GB) + Cost Protection:** Hesabu kamili ya saa za EC2 (750h/mwezi) + EBS (30GB) + AWS Billing Free Tier API + **💵 Live USD Bill Watchdog** + **🧹 Zombie Resource Hunter**.
-- **🛡 1-Click Security Audit:** Inasaka ports hatari zilizo wazi `0.0.0.0/0` (ALL, SSH, MySQL/Postgres/Redis/RDP, Web/Panel) na CloudFront zisizolazimisha HTTPS — ikiwa na vitufe vya kurekebisha kwa mguso mmoja (`🔒 Lock → CF`, `🗑 Close`, `🔐 Force HTTPS`).
-- **🔍 Quick Search (`/find`), ⚡ Bulk Actions & 📥 Inventory CSV:** Tafuta resource yoyote kwenye accounts zote, fanya Bulk Purge / Bulk EC2 Stop & Start kwa uthibitisho, au pakua ripoti ya `.csv` moja kwa moja Telegram.
+## ✨ Vipengele vya v5 Ultra
+- **UI Themes & Health Score:** Classic Pro, Minimalist, High-Contrast, Health Score Badges, timestamps (`Live / Cache`).
+- **CloudFront Full Pro:** Data + 10M Requests, 7-day Sparklines, Traffic Forecasting, Origin & Edge Latency Tester, 1-Click Clone, Multi-Origin Failover & Smart 5xx Auto-Failover, HTTP/3, Read Timeout, Custom Headers, Geo Restriction, WAF WebACL, ACM SSL, Purge, Backup/Restore.
+- **EC2 Full Pro:** Multi-Region Scan, Start Auto-DNS Prompt, Auto-Schedule (Sleep/Wake EAT), Multi-SG Paginated Firewall (1-Click Lock-to-CF + TCP/UDP + Custom IP/CIDR), Elastic IP, Snapshots, Launch Templates, SSM.
+- **Free Tier + Cost Protection:** EC2 750h & EBS 30GB + Billing Free Tier API + Live USD Bill Watchdog + Zombie Resource Hunter.
+- **1-Click Security Audit:** Ports hatari `0.0.0.0/0` na CloudFront zisizolazimisha HTTPS (`Lock → CF`, `Close`, `Force HTTPS`).
+- **Quick Search (`/find`), Bulk Actions & Inventory CSV.**
 
-## Install / Update (VPS ya Linux)
+---
+
+## 🆕 1. Kuweka Kwenye VPS Mpya (Kutoka GitHub — Fresh Install)
+
+### A. Kama repo ni **Private**, tengeneza deploy key ya SSH
 ```bash
-cd Cfbot-main
-sudo bash install.sh              # Docker mode (default)
-sudo bash install.sh --no-docker  # systemd + venv mode (nyepesi kwa RAM ndogo)
+apt-get update -y && apt-get install -y git curl
+ssh-keygen -t ed25519 -C "cfbot-vps-mpya" -f ~/.ssh/cfbot_deploy -N ""
+cat ~/.ssh/cfbot_deploy.pub
+```
+Weka public key kwenye: **GitHub → `Kabut27/Cfbot` → Settings → Deploy keys → Add deploy key** *(tiki Allow write access kama unataka auto-sync)*.
+
+### B. Clone na deploy kwa amri moja
+```bash
+GIT_SSH_COMMAND="ssh -i ~/.ssh/cfbot_deploy -o IdentitiesOnly=yes" \
+  git clone git@github.com:Kabut27/Cfbot.git /root/cfbot
+cd /root/cfbot
+git config core.sshCommand "ssh -i /root/.ssh/cfbot_deploy -o IdentitiesOnly=yes"
+sudo bash deploy.sh              # Docker mode (default)
+# au kwa RAM ndogo:
+sudo bash deploy.sh --no-docker  # systemd + venv mode
+```
+*(Kama `.env` haipo, `deploy.sh` itafungua `install.sh` na kuuliza `BOT_TOKEN`, kisha kutengeneza encryption key na kuwasha bot.)*
+
+---
+
+## ♻️ 2. Kuhamia VPS Mpya Bila Kupoteza Accounts (Migration)
+
+> **Muhimu:** `.env` ina encryption key (Fernet) ya kusoma AWS credentials ndani ya `data/`. **Lazima** uhamishe `.env` na `data/` pamoja!
+
+```bash
+# 1. Kwenye VPS ya zamani (simamisha kwanza ili data iwe safi):
+cd /root/cfbot && docker compose down
+scp -r /root/cfbot/.env /root/cfbot/data root@IP_YA_VPS_MPYA:/root/cfbot/
+
+# 2. Kwenye VPS mpya (baada ya git clone /root/cfbot):
+cd /root/cfbot && sudo bash deploy.sh
+```
+*(Usiache VPS zote mbili zikiwa zimewashwa na `BOT_TOKEN` moja ili kuepuka `409 Conflict`.)*
+
+---
+
+## 🔄 3. Ku-update & Amri za Kila Siku
+```bash
+cd /root/cfbot
+sudo bash deploy.sh              # Vuta GitHub + AST check + build + healthcheck + auto-rollback
+sudo bash deploy.sh --no-pull    # Deploy code iliyopo VPS bila kuvuta GitHub
+docker compose ps                # Hali ya container
+docker compose logs -f --tail=50 # Logs za moja kwa moja
+docker compose restart           # Restart bot
+```
+
+### Logs za Two-Way GitHub Auto-Sync (kama umeweka timer)
+```bash
+journalctl -u cfbot-git-sync.service -n 30 --no-pager
+systemctl status cfbot-git-sync.timer
+```
+
+---
+
+## 🗑️ 4. Ku-uninstall CFBot Pekee
+```bash
+systemctl disable --now cfbot-git-sync.timer 2>/dev/null || true
+cd /root/cfbot && docker compose down --rmi local --volumes --remove-orphans
+rm -rf /root/cfbot
 ```

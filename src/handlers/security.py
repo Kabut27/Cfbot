@@ -44,9 +44,14 @@ async def h_sec(u, c, p):
                 "sev": "MEDIUM", "score_pen": 5, "did": did, "fix": "http3",
                 "msg": f"CF {did} bado inatumia HTTP/1.1 (boresha iwe HTTP/3)",
             })
+        if cfs.has_acm_cert(d) and cfs.tls_min_version(d) in ("TLSv1", "TLSv1_2016", "TLSv1.1_2016", "TLSv1.2_2018"):
+            cf_findings.append({
+                "sev": "HIGH", "score_pen": 12, "did": did, "fix": "tls12",
+                "msg": f"CF {did} inatumia {cfs.tls_min_version(d)} (boresha iwe TLSv1.2_2021)",
+            })
 
     total_pen = sum(x["score_pen"] for x in sg_findings) + sum(x["score_pen"] for x in cf_findings)
-    score = max(10, 100 - total_pen)
+    score = max(0, 100 - total_pen)
     crit_cnt = sum(1 for x in sg_findings + cf_findings if x["sev"] == "CRITICAL")
     high_cnt = sum(1 for x in sg_findings + cf_findings if x["sev"] == "HIGH")
     med_cnt = sum(1 for x in sg_findings + cf_findings if x["sev"] == "MEDIUM")
@@ -79,6 +84,8 @@ async def h_sec(u, c, p):
                 fix_rows.append([btn(f"🔐 Force HTTPS ({item['did']})", f"sec_https|{acc}|{item['did']}")])
             elif item["fix"] == "http3" and len(fix_rows) < 8:
                 fix_rows.append([btn(f"🚀 Enable HTTP/3 ({item['did']})", f"sec_h3|{acc}|{item['did']}")])
+            elif item["fix"] == "tls12" and len(fix_rows) < 8:
+                fix_rows.append([btn(f"🔒 Upgrade TLSv1.2 ({item['did']})", f"sec_tls|{acc}|{item['did']}")])
 
     rows = fix_rows + [[btn("🔄 Scan Tena", f"sec|{acc}")], nav(back_accounts(u, "sec"))]
     text = (
@@ -103,9 +110,10 @@ async def h_sec_lck(u, c, p):
 async def h_sec_cls(u, c, p):
     d = tok_data(u, p[1])
     plbl = "ALL Traffic" if d["p"] is None else f"Port {d['p']}"
+    src = d["rule"].get("src", "0.0.0.0/0")
     await show(
         u, c,
-        f"⚠️ <b>Funga {plbl} (0.0.0.0/0) kwenye <code>{d['sg']}</code> ({d['r']})?</b>\n"
+        f"⚠️ <b>Funga {plbl} ({esc(src)}) kwenye <code>{d['sg']}</code> ({d['r']})?</b>\n"
         + card("Rule hii ya umma itafutwa mara moja kulinda server yako."),
         [[btn("🗑 Ndiyo, Funga", f"sec_clsx|{p[1]}"), btn("❌ Hapana", f"sec|{d['a']}")]],
     )
@@ -131,4 +139,11 @@ async def h_sec_https(u, c, p):
 async def h_sec_h3(u, c, p):
     acc, did = p[1], p[2]
     await edit_dist(u, acc, did, lambda cfg: cfg.__setitem__("HttpVersion", "http2and3"), audit_act="SEC_HTTP3")
+    await h_sec(u, c, ["sec", acc])
+
+
+@route("sec_tls", slow=True)
+async def h_sec_tls(u, c, p):
+    acc, did = p[1], p[2]
+    await edit_dist(u, acc, did, lambda cfg: cfs.set_tls_min(cfg, "TLSv1.2_2021"), audit_act="SEC_TLS12")
     await h_sec(u, c, ["sec", acc])

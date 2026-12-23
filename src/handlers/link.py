@@ -28,8 +28,15 @@ async def h_lk(u, c, p):
 async def lkd(u, c, tok, acc, page):
     d = tok_data(u, tok)
     ds = await cf_list_cached(u.effective_user.id, acc)
-    rows = [[btn(f"{'🔴' if not x['Enabled'] else '🟢'} {x['Id']} · {cfs.dlabel(x)}"[:56], f"lko|{tok}|{acc}|{x['Id']}")] for x in ds[:15]]
-    await show(u, c, _h(f"👤 <b>{esc(acc)}</b>") + (card(f"🔗 DNS: <code>{esc(d['dns'])}</code>") + "\nChagua Distribution:" if ds else "Hakuna distributions."),
+    per = 8
+    page = max(0, page)
+    rows = [[btn(f"{'🔴' if not x['Enabled'] else '🟢'} {x['Id']} · {cfs.dlabel(x)}"[:56], f"lko|{tok}|{acc}|{x['Id']}")]
+            for x in ds[page * per:(page + 1) * per]]
+    pager = ([btn("◀️ Nyuma", f"lkd|{tok}|{acc}|{page - 1}")] if page > 0 else []) + \
+            ([btn("Mbele ▶️", f"lkd|{tok}|{acc}|{page + 1}")] if (page + 1) * per < len(ds) else [])
+    if pager:
+        rows.append(pager)
+    await show(u, c, _h(f"👤 <b>{esc(acc)}</b>") + (card(f"🔗 DNS: <code>{esc(d['dns'])}</code>") + f"\nChagua Distribution ({page + 1}/{max(1, (len(ds) + per - 1) // per)}):" if ds else "Hakuna distributions."),
                rows + [nav(f"ei|{d['back']}")])
 
 

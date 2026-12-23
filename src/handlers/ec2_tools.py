@@ -2,6 +2,7 @@
 Elastic IP, and SSM Commands (Presets + Custom Bash)."""
 import asyncio, ipaddress
 import storage as store
+import config
 from core import aws
 from core.router import route, flow
 from core.ui import show, btn, nav, head, card, esc, grid
@@ -166,7 +167,10 @@ async def h_fprex(u, c, p):
 @route("fd")
 async def h_fd(u, c, p):
     d = tok_data(u, p[1]); r = d["rule"]
-    warn = "\n⚠️ <b>Hii ni SSH (22).</b> Ukiifunga unaweza kujifungia nje." if r.get("fp") == 22 else ""
+    covers_ssh = r["proto"] == "-1" or (
+        r["proto"] == "tcp" and r.get("fp") is not None and r.get("tp") is not None and r["fp"] <= 22 <= r["tp"]
+    )
+    warn = "\n⚠️ <b>Hii inagusa SSH (22).</b> Ukiifunga unaweza kujifungia nje." if covers_ssh else ""
     await show(u, c, _crumb(d, "🗑 <b>Close Rule</b>") + f"Futa rule: <b>{esc(ec2s.fmt_rule(r))}</b>?{warn}",
                [[btn("🗑 Ndiyo, Futa", f"fr|{p[1]}"), btn("❌ Hapana", f"fs|{d['et']}|{d['sgi']}|{d['pg']}")]])
 
@@ -256,11 +260,17 @@ async def h_cy(u, c, p):
 async def _exec_ssm(u, c, tokE, d, lbl, cmd_str):
     status, out = await aws.run(ec2s.ssm_run, ec2c(u, d, "ssm"), d["i"], cmd_str)
     store.audit(u.effective_user.id, d["a"], "EC2_SSM", f"{d['i']}: {cmd_str[:40]}")
-    body = (out or "(Hakuna output)").strip()[:3000]
+    body = (out or "(Hakuna output)").strip()
+    if status == "InProgress" and not body:
+        body = "(Amri bado inaendelea kwenye server — timeout ya kusubiri imefika)"
+    if len(body) > 2800:
+        body = body[:2800] + "\n...(truncated)"
+    while len(esc(body)) > 3200:
+        body = body[:int(len(body) * 0.8)] + "\n...(truncated)"
     dot = "✅" if status == "Success" else "⚠️"
     await show(
         u, c,
-        f"{dot} <b>SSM Result ({status})</b>\n<code>$ {esc(cmd_str)}</code>\n\n"
+        f"{dot} <b>SSM Result ({status})</b>\n<code>$ {esc(cmd_str[:300])}</code>\n\n"
         f'<pre><code class="language-bash">{esc(body)}</code></pre>',
         [[btn("⬅️ Run Command", f"cm|{tokE}"), btn("🏠 Menu Kuu", "home")]],
     )
@@ -280,8 +290,24 @@ async def h_cm_cus(u, c, p):
 
 @flow("ssm_cus")
 async def f_ssm_cus(u, c, f, txt):
+    if not txt:
+        return await prompt(u, c, f, "❌ Amri haiwezi kuwa tupu. Jaribu tena:", f"cm|{f['tok']}")
     d = tok_data(u, f["tok"])
-    await _exec_ssm(u, c, f["tok"], d, "Custom", txt)
+    ctok = store.ref(u.effective_user.id, {"et": f["tok"], "cmd": txt})
+    await show(
+        u, c,
+        _crumb(d, "💻 <b>Thibitisha Custom Bash</b>")
+        + f"⚠️ Endesha amri hii kwenye <code>{d['i']}</code> (inaweza kubadili au kufuta faili):\n"
+        + f'<pre><code class="language-bash">{esc(txt[:500])}</code></pre>',
+        [[btn("✅ Endesha Sasa", f"cm_cus_x|{ctok}"), btn("❌ Ghairi", f"cm|{f['tok']}")]],
+    )
+
+
+@route("cm_cus_x", slow=True)
+async def h_cm_cus_x(u, c, p):
+    cd = tok_data(u, p[1])
+    d = tok_data(u, cd["et"])
+    await _exec_ssm(u, c, cd["et"], d, "Custom", cd["cmd"])
 
 
 
@@ -291,8 +317,8 @@ async def _sch_view(u, c, tokE, note=""):
     sch = store.get_schedule(uid, d["a"], d["r"], d["i"])
     if sch:
         on = sch["enabled"]
-        stop_s = f"{sch['stop_hr']:02d}:00 EAT" if sch["stop_hr"] >= 0 else "Haijawekwa"
-        start_s = f"{sch['start_hr']:02d}:00 EAT" if sch["start_hr"] >= 0 else "Haijawekwa"
+        stop_s = f"{sch['stop_hr']:02d}:00 {config.TZ_LABEL}" if sch["stop_hr"] >= 0 else "Haijawekwa"
+        start_s = f"{sch['start_hr']:02d}:00 {config.TZ_LABEL}" if sch["start_hr"] >= 0 else "Haijawekwa"
         info = (
             f"⚡ <b>Hali:</b> {'🟢 ON' if on else '🔴 OFF'}\n"
             f"🌙 <b>Auto-Stop:</b> <code>{stop_s}</code>\n"
@@ -314,7 +340,7 @@ async def _sch_view(u, c, tokE, note=""):
         ]
     await show(
         u, c,
-        _crumb(d, "⏰ <b>Auto-Schedule (EAT)</b>") + card(info) + (f"\n{note}" if note else ""),
+        _crumb(d, f"⏰ <b>Auto-Schedule ({config.TZ_LABEL})</b>") + card(info) + (f"\n{note}" if note else ""),
         rows,
     )
 
@@ -372,6 +398,8 @@ async def f_sch_hr(u, c, f, txt):
     cur = store.get_schedule(uid, d["a"], d["r"], d["i"]) or {"stop_hr": -1, "start_hr": -1, "enabled": True}
     stop_hr = hr if f["kind"] == "stop" else cur["stop_hr"]
     start_hr = hr if f["kind"] == "start" else cur["start_hr"]
+    if stop_hr >= 0 and stop_hr == start_hr:
+        return await prompt(u, c, f, "❌ Saa ya Stop na Start haziwezi kufanana. Chagua saa nyingine:", f"sch|{f['tok']}")
     store.set_schedule(uid, d["a"], d["r"], d["i"], stop_hr, start_hr, True)
     store.audit(uid, d["a"], "EC2_SCHED_SET", f"{d['i']} stop={stop_hr} start={start_hr}")
     await _sch_view(u, c, f["tok"], "✅ Ratiba imehifadhiwa.")

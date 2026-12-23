@@ -5,7 +5,7 @@ import storage as store
 from core import aws
 from core.router import route, flow
 from core.ui import show, btn, nav, head, card, tree_card, progress_bar, spark, health_badge, stamp, esc
-from handlers.common import (tok_data, itok, ec2c, mark_state, add_monitored, set_monitored,
+from handlers.common import (tok_data, itok, ec2c, mark_state, monitored, add_monitored, set_monitored,
                              region_buttons, back_accounts, ec2_list_cached, scan_ec2_all_regions)
 from services import cloudfront as cfs, ec2 as ec2s, metrics as ms
 
@@ -40,10 +40,11 @@ async def h_er(u, c, p):
         [btn("➕ Launch Template", f"lt|{acc}|{region}"), btn("🔄 Refresh", f"er|{acc}|{region}|1")],
         [btn("🌍 Regions", f"ec|{acc}"), btn("🏠 Menu Kuu", "home")],
     ]
+    trunc = f"\n<i>(Zinaonyeshwa 20 za kwanza kati ya {len(items)} — tumia /find kutafuta)</i>" if len(items) > 20 else ""
     await show(
         u, c,
         head("🏠 <b>Home</b>", f"👤 <b>{esc(acc)}</b>", f"🖥 <b>{region}</b>")
-        + card(f"📍 <b>{ec2s.rname(region)}</b>\n🖥 <b>Instances:</b> <code>{len(items)}</code> (🟢 {run_cnt} running)"),
+        + card(f"📍 <b>{ec2s.rname(region)}</b>\n🖥 <b>Instances:</b> <code>{len(items)}</code> (🟢 {run_cnt} running)") + trunc,
         rows,
     )
 
@@ -60,7 +61,9 @@ async def h_es(u, c, p):
     res = await scan_ec2_all_regions(uid, acc, force=force)
     found_regs = [(r, it) for r, it, e in res if it]
     all_insts = [(r, i) for r, it in found_regs for i in it]
-    set_monitored(uid, acc, [r for r, _ in found_regs])
+    old_mon = set(monitored(uid, acc))
+    err_regs = {r for r, _, e in res if e is not None and r in old_mon}
+    set_monitored(uid, acc, {r for r, _ in found_regs} | err_regs)
     run_cnt = sum(1 for _, i in all_insts if i["state"] == "running")
 
     rows = []
@@ -71,11 +74,14 @@ async def h_es(u, c, p):
         [btn("🌍 Chagua Region", f"ec|{acc}"), btn("🔄 Rescan", f"es|{acc}|1")],
         nav(back_accounts(u, "es")),
     ]
+    err_cnt = sum(1 for _, _, e in res if e is not None)
+    err_note = f"\n⚠️ <i>Regions {err_cnt} zilishindwa kuchunguzwa.</i>" if err_cnt else ""
+    trunc = f"\n<i>(Zinaonyeshwa 20 za kwanza kati ya {len(all_insts)} — tumia /find kutafuta)</i>" if len(all_insts) > 20 else ""
     summary = card(
         f"╭ 🖥 <b>Zilizopatikana:</b> <code>{len(all_insts)}</code> (regions {len(res)})\n"
         f"╰ 🟢 <b>Running:</b> <code>{run_cnt}</code> · 🔴 <b>Stopped:</b> <code>{len(all_insts) - run_cnt}</code>"
     )
-    await show(u, c, _crumb(acc, "🔎 <b>Scan</b>") + summary, rows)
+    await show(u, c, _crumb(acc, "🔎 <b>Scan</b>") + summary + err_note + trunc, rows)
 
 
 # ======================= instance detail (v4 Pro Tree Card) =======================
@@ -240,7 +246,8 @@ async def h_sn(u, c, p):
         rows.append([btn(f"🗑 Futa {s['SnapshotId']} ({s['StartTime'].strftime('%d/%m')})",
                          "snr|" + store.ref(uid, {**d, "s": s["SnapshotId"], "et": p[1]}))])
     rows.append([btn("⬅️ Back", f"ei|{p[1]}")])
-    body = card(f"<b>Volumes:</b> <code>{', '.join(vols) or 'Hakuna'}</code>\n" + ("\n".join(lines) if lines else "<i>Hakuna snapshots za hivi karibuni.</i>"))
+    trunc = f"\n<i>(Zinaonyeshwa {min(5, len(snaps))}/{len(snaps)} snapshots)</i>" if len(snaps) > 5 else ""
+    body = card(f"<b>Volumes:</b> <code>{', '.join(vols) or 'Hakuna'}</code>\n" + ("\n".join(lines) if lines else "<i>Hakuna snapshots za hivi karibuni.</i>")) + trunc
     await show(u, c, _crumb(d["a"], f"<code>{d['i']}</code>", "📸 <b>EBS Snapshots</b>") + body, rows)
 
 
@@ -275,7 +282,8 @@ async def h_lt(u, c, p):
     rows = [[btn(f"🚀 {t['LaunchTemplateName']}"[:55],
                  "lt2|" + store.ref(uid, {"a": acc, "r": region, "t": t["LaunchTemplateId"], "n": t["LaunchTemplateName"]}))]
             for t in lts[:10]]
-    body = "Chagua Launch Template ya kuwasha server mpya:" if lts else card("<i>Hakuna Launch Templates kwenye region hii.</i>")
+    trunc = f"\n<i>(Zinaonyeshwa 10 kati ya {len(lts)} Launch Templates)</i>" if len(lts) > 10 else ""
+    body = ("Chagua Launch Template ya kuwasha server mpya:" if lts else card("<i>Hakuna Launch Templates kwenye region hii.</i>")) + trunc
     await show(u, c, _crumb(acc, f"➕ <b>Launch ({region})</b>") + body, rows + [nav(f"er|{acc}|{region}")])
 
 

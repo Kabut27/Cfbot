@@ -4,7 +4,7 @@ from core import aws
 from core.router import route
 from core.ui import show, btn, nav, head, card, tree_card, progress_bar, spark, stamp, esc, num
 from handlers.cf_ui import _crumb, _k
-from handlers.common import back_accounts, cf_list_cached
+from handlers.common import back_accounts, cf_list_cached, cf_account_usage
 from services import cloudfront as cfs, metrics as ms
 
 
@@ -43,16 +43,9 @@ async def h_an(u, c, p):
 async def h_ua(u, c, p):
     acc, uid = p[1], u.effective_user.id
     force = (len(p) > 2 and p[2] == "1")
-    ds = (await cf_list_cached(uid, acc, force=force))[:30]
+    ds = await cf_list_cached(uid, acc, force=force)
     cw = aws.client(uid, acc, "cloudwatch")
-
-    async def one(d):
-        try: return d, await aws.run(ms.cf_month_usage, cw, d["Id"])
-        except Exception: return d, (0.0, 0.0)
-
-    res = await aws.gather_limited([one(d) for d in ds], 8)
-    tot_gb = sum(x[1][0] for x in res)
-    tot_req = sum(x[1][1] for x in res)
+    tot_gb, tot_req, res, total_ds = await cf_account_usage(cw, ds, limit=50)
     gb_pct = tot_gb / config.FREE_TIER_GB * 100
     req_pct = tot_req / config.FREE_TIER_REQ * 100
     fc_gb = ms.forecast_usage(tot_gb, config.FREE_TIER_GB, "GB")
@@ -64,9 +57,10 @@ async def h_ua(u, c, p):
         dot = "🟢" if d["Enabled"] else "🔴"
         lines.append(f"{dot} <code>{d['Id']}</code> {esc(cfs.dlabel(d)[:18])}\n    └ <b>{g:.2f} GB</b> · <b>{num(r)} reqs</b>")
 
+    dists_str = f"{len(res)}/{total_ds}" if total_ds > len(res) else f"{total_ds}"
     tcard = tree_card([
         ("Account", f'"{acc}"'),
-        ("Dists", f"{len(ds)}"),
+        ("Dists", dists_str),
         ("Data_GB", f"{tot_gb:.2f} / {config.FREE_TIER_GB:.0f}  # {fc_gb['burn_daily']:.1f} GB/siku"),
         ("Requests", f"{int(tot_req):,}  # proj {num(fc_req['projected'])}/mo"),
         ("Forecast", f"{fc_gb['projected']:.1f} GB/mo  # {fc_gb['proj_pct']:.0f}%"),
@@ -78,6 +72,7 @@ async def h_ua(u, c, p):
         f"{progress_bar(tot_req, config.FREE_TIER_REQ)}\n\n"
         f"🔮 <b>Utabiri:</b> <i>{esc(fc_gb['summary_sw'])}</i>"
     )
+    trunc_note = f"\n<i>ℹ️ Zimehesabiwa {len(res)} kati ya {total_ds} distributions.</i>" if total_ds > len(res) else ""
     breakdown = ("\n" + card("<b>📋 Mgawanyo wa Distributions:</b>\n" + "\n".join(lines), expandable=True)) if lines else "\n<i>Hakuna distributions.</i>"
-    text = head("🏠 <b>Home</b>", f"👤 <b>{esc(acc)}</b>", "📊 <b>CloudFront Analytics</b>") + bars + "\n\n" + tcard + breakdown + stamp()
+    text = head("🏠 <b>Home</b>", f"👤 <b>{esc(acc)}</b>", "📊 <b>CloudFront Analytics</b>") + bars + "\n\n" + tcard + trunc_note + breakdown + stamp()
     await show(u, c, text, [[btn("🔄 Refresh", f"ua|{acc}|1")], nav(back_accounts(u, "ua"))])

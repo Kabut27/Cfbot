@@ -19,7 +19,7 @@ async def cmd(u, c):
     except TelegramError: pass
     if not store.has_admin():
         code = c.args[0] if c.args else ""
-        if config.CLAIM_CODE and hmac.compare_digest(code, config.CLAIM_CODE):
+        if config.CLAIM_CODE and hmac.compare_digest(code.encode("utf-8"), config.CLAIM_CODE.encode("utf-8")):
             store.add_owner(uid)
         else:
             await u.effective_chat.send_message("🔐 Bot haijafungwa kwa mmiliki.\nTuma: /start <claim code>")
@@ -49,18 +49,21 @@ async def h_home(u, c, p):
     if not alerts_on:
         h_score -= 15
     exp_line = "not set  # Weka kwenye Free Tier"
+    soonest_exp = None
     for name, info in accs.items():
         ex = cfs.calc_ft_expiry(info["opened_at"], info["ft_months"])
-        if ex:
-            if ex["days_left"] <= 0:
-                h_score -= 30
-                exp_line = f"EXPIRED  # {name} ({ex['end']})"
-            elif ex["days_left"] <= 30:
-                h_score -= 15
-                exp_line = f"{ex['days_left']}d left  # {name} → {ex['end']}"
-            else:
-                exp_line = f"{ex['days_left']}d left  # {name} → {ex['end']}"
-            break
+        if ex and (soonest_exp is None or ex["days_left"] < soonest_exp[1]["days_left"]):
+            soonest_exp = (name, ex)
+    if soonest_exp:
+        name, ex = soonest_exp
+        if ex["days_left"] <= 0:
+            h_score -= 30
+            exp_line = f"EXPIRED  # {name} ({ex['end']})"
+        elif ex["days_left"] <= 30:
+            h_score -= 15
+            exp_line = f"{ex['days_left']}d left  # {name} → {ex['end']}"
+        else:
+            exp_line = f"{ex['days_left']}d left  # {name} → {ex['end']}"
 
     th = get_theme()
     b_top, b_mid, b_bot = th["br"]
@@ -69,7 +72,7 @@ async def h_home(u, c, p):
         ("Accounts", f"{len(accs)}  # {acc_list}"),
         ("FT_Expiry", exp_line),
         ("Alerts", f'{"true" if alerts_on else "false"}  # CF≥{st["alert_cf_pct"]}% · Bill≥${st["bill_alert_usd"]:.2f}'),
-        ("Schedule", f"{sched_cnt} EC2 active  # Digest {st['digest_hour']:02d}:00 EAT"),
+        ("Schedule", f"{sched_cnt} EC2 active  # Digest {st['digest_hour']:02d}:00 {config.TZ_LABEL}"),
     ])
     hint = (
         card(
@@ -102,8 +105,9 @@ async def h_tgl_al(u, c, p):
     uid = u.effective_user.id
     st = store.user_settings(uid)
     nv = "0" if st["alerts_on"] else "1"
-    for k in ("alerts_on", "al_usage", "al_5xx", "al_ec2"):
+    for k in ("alerts_on", "al_usage", "al_5xx", "al_ec2", "al_drift"):
         store.set_setting(uid, k, nv)
+    store.audit(uid, "bot", "ALERTS", "ON" if nv == "1" else "OFF")
     await h_home(u, c, ["home"])
 
 
@@ -118,18 +122,20 @@ async def h_bset(u, c, p):
         ("CPU_Alert", f"{st['alert_cpu_pct']}%  # All Active Regions"),
         ("Bill_Alert", f"${st['bill_alert_usd']:.2f} USD  # CloudWatch Billing"),
         ("Failover", "true" if st["auto_failover"] else "false"),
-        ("Digest", f'{"true" if st["digest_on"] else "false"}  # {st["digest_hour"]:02d}:00 EAT'),
+        ("Drift", "true" if st["al_drift"] else "false"),
+        ("Digest", f'{"true" if st["digest_on"] else "false"}  # {st["digest_hour"]:02d}:00 {config.TZ_LABEL}'),
         ("DB_Backup", "true" if st["auto_backup_db"] else "false"),
     ])
     text = head("🏠 <b>Home</b>", "⚙️ <b>Bot Settings</b>") + tcard + stamp()
     rows = [
         [btn(f"🎨 Theme: {theme_name(st['ui_theme'])}", "cyc_theme")],
         [btn("🔔 Toggle Alerts", "sw|alerts_on"), btn("🌅 Toggle Digest", "sw|digest_on")],
-        [btn("🤖 Auto-Failover", "sw|auto_failover"), btn("📦 Weekly DB Backup", "sw|auto_backup_db")],
-        [btn("📊 CF % Alert", "set_cfp"), btn("🔥 CPU % Alert", "set_cpup")],
-        [btn("💵 Bill $ Alert", "set_bill"), btn("⏰ Saa ya Digest", "set_dgh")],
-        [btn("📨 Tuma Digest Sasa", "send_dg"), btn("📦 Download DB Sasa", "dl_db")],
-        [btn("📜 Audit Log", "audit"), btn("🧹 Clear Cache", "clr_cache")],
+        [btn("🤖 Auto-Failover", "sw|auto_failover"), btn("🚨 CF Drift Alert", "sw|al_drift")],
+        [btn("📦 Weekly DB Backup", "sw|auto_backup_db"), btn("📊 CF % Alert", "set_cfp")],
+        [btn("🔥 CPU % Alert", "set_cpup"), btn("💵 Bill $ Alert", "set_bill")],
+        [btn("⏰ Saa ya Digest", "set_dgh"), btn("📨 Tuma Digest Sasa", "send_dg")],
+        [btn("📦 Download DB Sasa", "dl_db"), btn("📜 Audit Log", "audit")],
+        [btn("🧹 Clear Cache", "clr_cache")],
         nav(),
     ]
     await show(u, c, text, rows)
@@ -154,12 +160,13 @@ async def h_se(u, c, p):
 @route("sw")
 async def h_sw(u, c, p):
     uid, k = u.effective_user.id, p[1]
-    if k in ("alerts_on", "digest_on", "auto_failover", "auto_backup_db", "al_usage", "al_5xx", "al_ec2"):
-        cur = store.get_setting(uid, k, "1") == "1"
+    if k in ("alerts_on", "digest_on", "auto_failover", "auto_backup_db", "al_usage", "al_5xx", "al_ec2", "al_drift"):
+        default = store.DEFAULT_SETTINGS.get(k, "0")
+        cur = store.get_setting(uid, k, default) == "1"
         nv = "0" if cur else "1"
         store.set_setting(uid, k, nv)
         if k == "alerts_on":
-            for sub in ("al_usage", "al_5xx", "al_ec2"):
+            for sub in ("al_usage", "al_5xx", "al_ec2", "al_drift"):
                 store.set_setting(uid, sub, nv)
         if k == "auto_failover":
             store.audit(uid, "bot", "AUTO_FAILOVER", "ON" if nv == "1" else "OFF")
@@ -175,7 +182,8 @@ async def h_clr_cache(u, c, p):
 
 @route("dl_db", slow=True)
 async def h_dl_db(u, c, p):
-    raw = await aws.run(store.backup_bytes)
+    uid = u.effective_user.id
+    raw = await aws.run(store.backup_bytes, uid)
     buf = io.BytesIO(raw)
     fname = f"cfbot_{dt.datetime.now(config.LOCAL_TZ).strftime('%Y%m%d_%H%M')}.db"
     await u.effective_chat.send_document(
@@ -215,7 +223,7 @@ async def h_set_bill(u, c, p):
 @route("set_dgh")
 async def h_set_dgh(u, c, p):
     await prompt(u, c, {"t": "set_dgh"},
-                 f"⏰ Tuma saa ya Daily Digest (0–23 EAT, UTC+{config.TZ_OFFSET_HRS}). Mfano: <code>8</code> kwa saa 2:00 asubuhi:", "bset")
+                 f"⏰ Tuma saa ya Daily Digest (0–23 {config.TZ_LABEL}, UTC{config.TZ_OFFSET_HRS:+d}). Mfano: <code>8</code> kwa saa 2:00 asubuhi:", "bset")
 
 
 @flow("set_cfp")
@@ -276,9 +284,13 @@ async def h_pk(u, c, p):
         return await show(u, c, "⚠️ <b>Hakuna AWS Account</b>\n" + card("Unganisha account yako ya AWS kwanza."),
                           [[btn("➕ Add Account", "aa")], nav()])
     if len(names) == 1:
-        await loading(u)
+        if purpose not in ROUTES:
+            return await h_home(u, c, ["home"])
+        fn, slow = ROUTES[purpose]
+        if slow:
+            await loading(u)
         args = [purpose, names[0], "0"] if purpose == "dl" else [purpose, names[0]]
-        return await ROUTES[purpose][0](u, c, args)
+        return await fn(u, c, args)
     titles = {
         "dl": "☁️ Chagua account (CloudFront):",
         "ec": "🖥 Chagua account (EC2 Servers):",

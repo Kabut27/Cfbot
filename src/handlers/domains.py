@@ -77,9 +77,14 @@ async def h_cn(u, c, p):
 
 @flow("cert")
 async def f_cert(u, c, f, txt):
-    dom = txt.lower().strip()
-    if "." not in dom or " " in dom:
-        return await prompt(u, c, f, "❌ Domain si sahihi. Jaribu tena:", f"cd|{_k(f['acc'], f['did'])}")
+    raw = txt.lower().strip()
+    if raw.startswith("*."):
+        base = clean_domain(raw[2:])
+        dom = f"*.{base}" if base else None
+    else:
+        dom = clean_domain(raw)
+    if not dom:
+        return await prompt(u, c, f, "❌ Domain si sahihi (mfano <code>cdn.domain.com</code> au <code>*.domain.com</code>). Jaribu tena:", f"cd|{_k(f['acc'], f['did'])}")
     arn, rec = await aws.run(cfs.request_cert, _acm(u, f["acc"]), dom)
     store.add_watch(u.effective_user.id, "cert", f["acc"], arn, {"did": f["did"], "dom": dom})
     store.audit(u.effective_user.id, f["acc"], "ACM_REQ", dom)

@@ -68,7 +68,8 @@ _KEY_ICONS = {
     "ElasticIP": "🌐", "CPU_1h": "🔥", "Net_Out": "📤", "Net_In": "📥", "Ports": "🛡",
     "EC2": "🖥", "EC2_Hrs": "🖥", "EC2_Run": "🖥", "EBS_GB": "💽",
     "Bill_USD": "💵", "Est_Bill": "💵", "Bill_Alert": "💵",
-    "Failover": "🤖", "DB_Backup": "📦", "Zombies": "🧹",
+    "Failover": "🤖", "Edge_FO": "⚡", "Err_TTL": "⏱", "TLS_Min": "🔒",
+    "DB_Backup": "📦", "Zombies": "🧹", "Drift": "🚨",
     "Health": "💚", "Theme": "🎨", "Forecast": "🔮", "Schedule": "⏰", "Audit": "🛡",
 }
 
@@ -141,7 +142,7 @@ def health_badge(score):
 
 def stamp(cache_age_sec=None):
     """Relative timestamp / cache indicator footer."""
-    now_t = dt.datetime.now(config.LOCAL_TZ).strftime("%H:%M:%S EAT")
+    now_t = dt.datetime.now(config.LOCAL_TZ).strftime(f"%H:%M:%S {config.TZ_LABEL}")
     if cache_age_sec is not None and cache_age_sec >= 2:
         return f"\n<i>⏱ Cache: {cache_age_sec}s iliyopita · {now_t}</i>"
     return f"\n<i>⏱ Live: sasa hivi · {now_t}</i>"

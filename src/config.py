@@ -11,6 +11,7 @@ CLAIM_CODE = os.environ.get("CLAIM_CODE", "")
 EXTRA_ADMINS = {int(x) for x in os.environ.get("ADMIN_IDS", "").split(",") if x.strip()}
 TZ_OFFSET_HRS = int(os.environ.get("TZ_OFFSET_HRS", "3"))  # Default EAT (UTC+3)
 LOCAL_TZ = timezone(timedelta(hours=TZ_OFFSET_HRS))
+TZ_LABEL = "EAT" if TZ_OFFSET_HRS == 3 else f"UTC{TZ_OFFSET_HRS:+d}"
 
 FREE_TIER_GB = float(os.environ.get("FREE_TIER_GB", "1024"))
 FREE_TIER_REQ = float(os.environ.get("FREE_TIER_REQ", "10000000"))

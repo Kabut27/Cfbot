@@ -8,4 +8,5 @@ COPY src/ .
 USER bot
 ENV DATA_DIR=/data
 VOLUME /data
+HEALTHCHECK --interval=60s --timeout=5s --retries=3 CMD ["python", "-c", "import sys; sys.exit(0 if b'main.py' in open('/proc/1/cmdline','rb').read() else 1)"]
 CMD ["python", "main.py"]

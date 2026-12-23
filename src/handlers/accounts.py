@@ -1,6 +1,5 @@
 """Link / inspect / check permissions / remove AWS accounts (Fernet AES + Free Tier expiry badge)."""
 import re, datetime as dt
-import boto3
 import storage as store
 from core import aws
 from core.router import route, flow
@@ -121,6 +120,8 @@ async def f_aname(u, c, f, txt):
 
 @flow("aak")
 async def f_aak(u, c, f, txt):
+    if not re.fullmatch(r"[A-Za-z0-9]{16,128}", txt):
+        return await prompt(u, c, f, "❌ Access Key ID si sahihi (hakikisha haina nafasi). Jaribu tena:", "acc")
     await prompt(u, c, {"t": "ask", "name": f["name"], "ak": txt},
                  "🔑 Tuma <b>AWS Secret Access Key</b> (ujumbe utafutwa mara moja):", "acc")
 
@@ -128,7 +129,9 @@ async def f_aak(u, c, f, txt):
 @flow("ask")
 async def f_ask(u, c, f, txt):
     uid = u.effective_user.id
-    sts = boto3.client("sts", aws_access_key_id=f["ak"], aws_secret_access_key=txt, region_name="us-east-1")
+    if not txt or any(ch.isspace() for ch in txt) or len(txt) < 16:
+        return await prompt(u, c, f, "❌ Secret Access Key si sahihi (hakikisha haina nafasi). Jaribu tena:", "acc")
+    sts = aws.temp_client("sts", f["ak"], txt, "us-east-1")
     me = await aws.run(sts.get_caller_identity)
     auto_opened = await aws.run(cfs.try_account_created_date, f["ak"], txt)
     store.add_account(uid, f["name"], f["ak"], txt, opened_at=auto_opened)

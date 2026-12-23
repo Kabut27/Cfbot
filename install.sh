@@ -51,7 +51,31 @@ ensure_cmd() { command -v "$1" >/dev/null 2>&1 || { info "Nainstall $1..."; pm_i
 env_get() { [ -f "$ENV_FILE" ] || return 0; sed -n "s/^$1=//p" "$ENV_FILE" | tail -n1; }
 env_set() {
   touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
-  if grep -q "^$1=" "$ENV_FILE"; then sed -i "s|^$1=.*|$1=$2|" "$ENV_FILE"; else echo "$1=$2" >> "$ENV_FILE"; fi
+  if command -v python3 >/dev/null 2>&1; then
+    ENV_PATH="$ENV_FILE" ENV_K="$1" ENV_V="$2" python3 - <<'PY'
+import os
+p, k, v = os.environ["ENV_PATH"], os.environ["ENV_K"], os.environ["ENV_V"]
+with open(p, "r", encoding="utf-8") as f:
+    lines = f.read().splitlines()
+out, found = [], False
+prefix = k + "="
+for line in lines:
+    if line.startswith(prefix):
+        if not found:
+            out.append(prefix + v)
+            found = True
+    else:
+        out.append(line)
+if not found:
+    out.append(prefix + v)
+with open(p, "w", encoding="utf-8") as f:
+    f.write("\n".join(out) + "\n")
+PY
+  else
+    local esc_v
+    esc_v="$(printf '%s' "$2" | sed 's/[\\&|]/\\&/g')"
+    if grep -q "^$1=" "$ENV_FILE"; then sed -i "s|^$1=.*|$1=$esc_v|" "$ENV_FILE"; else echo "$1=$2" >> "$ENV_FILE"; fi
+  fi
 }
 rand_key()  { head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '\n'; }   # valid Fernet key
 rand_code() { head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
@@ -210,7 +234,7 @@ systemctl restart $SERVICE      # restart"
 
 # ---------- preflight ----------
 preflight() {
-  local f need="src/main.py src/storage.py src/config.py src/core/router.py src/services/cloudfront.py src/handlers/__init__.py requirements.txt"
+  local f need="src/main.py src/storage.py src/config.py src/core/router.py src/services/cloudfront.py src/handlers/__init__.py src/handlers/ops.py src/handlers/security.py src/handlers/search_bulk.py requirements.txt"
   [ "$MODE" = "docker" ] && need="$need Dockerfile docker-compose.yml"
   for f in $need; do
     [ -f "$APP_DIR/$f" ] || die "Faili '$f' halipo. Upload ya GitHub haikukamilika: angalia folda src/ (core, services, handlers) kwenye repo."

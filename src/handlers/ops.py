@@ -5,8 +5,8 @@ import config
 import storage as store
 from core import aws
 from core.router import route, flow
-from core.ui import show, btn, nav, head, card, tree_card, progress_bar, health_badge, stamp, esc, num
-from handlers.common import prompt, tok_data, cf_list_cached, scan_ec2_all_regions
+from core.ui import show, btn, nav, head, card, tree_card, progress_bar, health_badge, stamp, esc, num, NOPREVIEW
+from handlers.common import prompt, tok_data, cf_list_cached, cf_account_usage, scan_ec2_all_regions
 from services import cloudfront as cfs, ec2 as ec2s, metrics as ms
 
 
@@ -21,13 +21,14 @@ async def _collect_ec2_ebs_ft(uid, acc):
         try:
             return await aws.run(ec2s.freetier_region_stats, aws.client(uid, acc, "ec2", r), r)
         except Exception:
-            return {"region": r, "hours": 0.0, "proj_hours": 0.0, "running": [], "total": 0, "ebs_gb": 0}
+            return {"region": r, "hours": 0.0, "proj_hours": 0.0, "running": [], "non_ft_running": [], "total": 0, "ebs_gb": 0}
 
     chunks = await aws.gather_limited([_one(r) for r in regs], 10)
     return {
         "hours": sum(c["hours"] for c in chunks),
         "proj_hours": sum(c["proj_hours"] for c in chunks),
         "running_cnt": sum(len(c["running"]) for c in chunks),
+        "non_ft_running": [x for c in chunks for x in c.get("non_ft_running", [])],
         "total_cnt": sum(c["total"] for c in chunks),
         "ebs_gb": sum(c["ebs_gb"] for c in chunks),
     }
@@ -56,12 +57,7 @@ async def h_ft(u, c, p):
         _collect_ec2_ebs_ft(uid, acc),
     )
 
-    async def _one_cf(d):
-        try: return await aws.run(ms.cf_month_usage, cw_us, d["Id"])
-        except Exception: return (0.0, 0.0)
-    usage = await aws.gather_limited([_one_cf(d) for d in ds[:25]], 8)
-    tot_gb = sum(x[0] for x in usage)
-    tot_req = sum(x[1] for x in usage)
+    tot_gb, tot_req, cf_res, cf_total = await cf_account_usage(cw_us, ds, limit=50)
 
     fc_gb = ms.forecast_usage(tot_gb, config.FREE_TIER_GB, "GB")
     ec2_hrs, ec2_proj = ec2_ft["hours"], ec2_ft["proj_hours"]
@@ -104,17 +100,23 @@ async def h_ft(u, c, p):
         progress_bar(tot_gb, config.FREE_TIER_GB),
         f"📈 <b>CF Reqs:</b> <code>{num(tot_req)} / 10M</code> ({req_pct:.0f}%)",
         progress_bar(tot_req, config.FREE_TIER_REQ),
-        f"🖥 <b>EC2 750h:</b> <code>{ec2_hrs:.0f} / 750h</code> ({hrs_pct:.0f}%) · <i>proj {ec2_proj:.0f}h</i>",
+        f"🖥 <b>EC2 750h (~est):</b> <code>~{ec2_hrs:.0f} / 750h</code> ({hrs_pct:.0f}%) · <i>proj ~{ec2_proj:.0f}h</i>",
         progress_bar(ec2_hrs, 750.0),
         f"💽 <b>EBS 30GB:</b> <code>{ebs_gb} / 30 GB</code> ({ebs_pct:.0f}%) · <b>EC2 Run:</b> <code>{ec2_ft['running_cnt']}/{ec2_ft['total_cnt']}</code>",
         progress_bar(ebs_gb, 30.0),
     ]
+    if ec2_ft.get("non_ft_running"):
+        sample = ", ".join(ec2_ft["non_ft_running"][:3])
+        u_lines.append(f"⚠️ <i>Non-micro running (hutoza): {esc(sample)}</i>")
+    u_lines.append("<i>ℹ️ Makadirio ya EC2 yanahusu instances zilizo running pekee (saa za zilizozimwa hazijumuishwi).</i>")
     if bill_usd is not None:
         b_dot = "🟢" if bill_usd <= 0.01 else ("🟡" if bill_usd < 1.0 else "🔴")
         u_lines.append(f"💵 <b>Est. Bill (USD):</b> {b_dot} <code>${bill_usd:.2f}</code>")
     else:
         u_lines.append("💵 <b>Est. Bill (USD):</b> <i>Washa 'Receive Billing Alerts' AWS</i>")
     u_lines.append(f"🔮 <i>{esc(fc_gb['summary_sw'])}</i>")
+    if cf_total > len(cf_res):
+        u_lines.append(f"<i>ℹ️ CF: zimehesabiwa {len(cf_res)}/{cf_total} distributions.</i>")
     bars = card("\n".join(u_lines))
 
     api_block = ""
@@ -174,7 +176,12 @@ async def h_ft_date(u, c, p):
 async def f_ft_date(u, c, f, txt):
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", txt):
         return await prompt(u, c, f, "❌ Tumia muundo <code>YYYY-MM-DD</code> (mfano <code>2026-03-15</code>):", f"ft|{f['acc']}")
-    dt.datetime.strptime(txt, "%Y-%m-%d")
+    try:
+        parsed = dt.datetime.strptime(txt, "%Y-%m-%d").date()
+    except ValueError:
+        return await prompt(u, c, f, "❌ Tarehe hiyo haipo kwenye kalenda. Jaribu tena (<code>YYYY-MM-DD</code>):", f"ft|{f['acc']}")
+    if parsed > (dt.datetime.now(dt.timezone.utc).date() + dt.timedelta(days=1)):
+        return await prompt(u, c, f, "❌ Tarehe haiwezi kuwa ya siku zijazo. Jaribu tena:", f"ft|{f['acc']}")
     store.set_account_meta(u.effective_user.id, f["acc"], opened_at=txt)
     store.audit(u.effective_user.id, f["acc"], "FT_START_DATE", txt)
     await h_ft(u, c, ["ft", f["acc"]])
@@ -197,12 +204,7 @@ async def h_ov(u, c, p):
                 _collect_ec2_ebs_ft(uid, acc),
                 aws.run(ms.billing_usd, cw_us),
             )
-            async def _cf_u(d):
-                try: return await aws.run(ms.cf_month_usage, cw_us, d["Id"])
-                except Exception: return (0.0, 0.0)
-            usage = await aws.gather_limited([_cf_u(d) for d in ds[:20]], 8)
-            tot_gb = sum(x[0] for x in usage)
-            tot_req = sum(x[1] for x in usage)
+            tot_gb, tot_req, _, _ = await cf_account_usage(cw_us, ds, limit=50)
             ex = cfs.calc_ft_expiry(info["opened_at"], info["ft_months"])
 
             score = 100
@@ -326,7 +328,7 @@ async def send_daily_digest(bot_obj, uid):
     accs = store.accounts_meta(uid)
     if not accs:
         return
-    now_local = dt.datetime.now(config.LOCAL_TZ).strftime("%d %b %Y · %H:%M EAT")
+    now_local = dt.datetime.now(config.LOCAL_TZ).strftime(f"%d %b %Y · %H:%M {config.TZ_LABEL}")
     sections = []
     for acc, info in accs.items():
         try:
@@ -336,12 +338,7 @@ async def send_daily_digest(bot_obj, uid):
                 _collect_ec2_ebs_ft(uid, acc),
                 aws.run(ms.billing_usd, cw),
             )
-            async def _cf_u(d):
-                try: return await aws.run(ms.cf_month_usage, cw, d["Id"])
-                except Exception: return (0.0, 0.0)
-            usage = await aws.gather_limited([_cf_u(d) for d in ds[:25]], 8)
-            tot_gb = sum(x[0] for x in usage)
-            tot_req = sum(x[1] for x in usage)
+            tot_gb, tot_req, _, _ = await cf_account_usage(cw, ds, limit=50)
             ex = cfs.calc_ft_expiry(info["opened_at"], info["ft_months"])
             rows = [
                 ("Account", f'"{acc}"'),
@@ -357,8 +354,15 @@ async def send_daily_digest(bot_obj, uid):
         except Exception as e:
             sections.append(card(f"⚠️ <b>{esc(acc)}:</b> {esc(str(e)[:120])}"))
 
-    msg = f"🌅 <b>AWS DAILY DIGEST</b> · <i>{now_local}</i>\n{'━' * 20}\n" + "\n\n".join(sections)
-    await bot_obj.send_message(chat_id=uid, text=msg, parse_mode="HTML")
+    hdr = f"🌅 <b>AWS DAILY DIGEST</b> · <i>{now_local}</i>\n{'━' * 20}\n"
+    chunk = hdr
+    for sec in sections:
+        if len(chunk) + len(sec) + 2 > 3900:
+            await bot_obj.send_message(chat_id=uid, text=chunk, parse_mode="HTML", link_preview_options=NOPREVIEW)
+            chunk = sec
+        else:
+            chunk = f"{chunk}\n\n{sec}" if chunk != hdr else f"{chunk}{sec}"
+    await bot_obj.send_message(chat_id=uid, text=chunk, parse_mode="HTML", link_preview_options=NOPREVIEW)
 
 
 @route("send_dg", slow=True)

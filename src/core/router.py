@@ -35,6 +35,8 @@ async def fail(u, c, e):
 
 async def on_cb(u, c):
     q = u.callback_query
+    if not q or not q.data:
+        return
     uid = u.effective_user.id
     if not store.is_admin(uid):
         return await q.answer()
@@ -60,12 +62,15 @@ async def on_text(u, c):
     if not store.is_admin(uid):
         return
     set_theme(store.get_setting(uid, "ui_theme", "classic"))
-    f = c.user_data.get("flow")
+    f = c.user_data.pop("flow", None)
     if not f:
+        return await ROUTES["home"][0](u, c, ["home"])
+    handler = FLOWS.get(f.get("t"))
+    if not handler:
         return await ROUTES["home"][0](u, c, ["home"])
     try: await u.message.delete()
     except TelegramError: pass
     try:
-        await FLOWS[f["t"]](u, c, f, (u.message.text or "").strip())
+        await handler(u, c, f, (u.message.text or "").strip())
     except Exception as e:
         await fail(u, c, e)

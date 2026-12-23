@@ -50,6 +50,7 @@ DEFAULT_SETTINGS = {
     "al_usage": "1",
     "al_5xx": "1",
     "al_ec2": "1",
+    "al_drift": "1",
     "alert_cf_pct": "80",
     "alert_cpu_pct": "90",
     "bill_alert_usd": "1.0",
@@ -66,6 +67,8 @@ def init():
     _fernet = Fernet(config.SECRET_KEY.encode())
     _db = sqlite3.connect(config.DB_PATH, check_same_thread=False, isolation_level=None)
     _db.execute("PRAGMA journal_mode=WAL")
+    _db.execute("PRAGMA synchronous=NORMAL")
+    _db.execute("PRAGMA busy_timeout=5000")
     _db.executescript(SCHEMA)
     for sql in (
         "ALTER TABLE accounts ADD COLUMN opened_at TEXT DEFAULT ''",
@@ -80,7 +83,15 @@ def init():
     except OSError:
         pass
     _migrate_legacy()
-    _x("DELETE FROM tokens WHERE ts < ?", (time.time() - 14 * 86400,))
+    prune_tokens()
+
+
+def prune_tokens(max_age_sec=14 * 86400):
+    _x("DELETE FROM tokens WHERE ts < ?", (time.time() - max_age_sec,))
+
+
+def _like_esc(s):
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _x(sql, args=()):
@@ -117,8 +128,11 @@ def _migrate_legacy():
 # ---- access control ----
 def add_owner(uid):
     _x("INSERT OR IGNORE INTO owners VALUES(?)", (uid,))
-    try: open(os.path.join(config.DATA_DIR, ".claimed"), "a").close()
-    except OSError: pass
+    try:
+        with open(os.path.join(config.DATA_DIR, ".claimed"), "a"):
+            pass
+    except OSError:
+        pass
 
 def has_admin(): return bool(config.EXTRA_ADMINS) or bool(_x("SELECT 1 FROM owners LIMIT 1"))
 def is_admin(uid): return uid in config.EXTRA_ADMINS or bool(_x("SELECT 1 FROM owners WHERE uid=?", (uid,)))
@@ -169,10 +183,25 @@ def set_account_meta(uid, name, opened_at=None, ft_months=None):
         _x("UPDATE accounts SET ft_months=? WHERE uid=? AND name=?", (int(ft_months), uid, name))
 
 def del_account(uid, name):
-    _x("DELETE FROM accounts WHERE uid=? AND name=?", (uid, name))
-    _x("DELETE FROM watches WHERE uid=? AND acc=?", (uid, name))
-    _x("DELETE FROM schedules WHERE uid=? AND acc=?", (uid, name))
-    _x("DELETE FROM settings WHERE uid=? AND k LIKE ?", (uid, f"%:{name}"))
+    with _lock:
+        _db.execute("DELETE FROM accounts WHERE uid=? AND name=?", (uid, name))
+        _db.execute("DELETE FROM watches WHERE uid=? AND acc=?", (uid, name))
+        _db.execute("DELETE FROM schedules WHERE uid=? AND acc=?", (uid, name))
+        _db.execute("DELETE FROM settings WHERE uid=? AND (k=? OR k=?)",
+                    (uid, f"region:{name}", f"regions:{name}"))
+        esc_name = _like_esc(name)
+        for prefix in (
+            f"ec2map:{uid}:{esc_name}:%",
+            f"h5xx:{uid}:{esc_name}:%",
+            f"cfmod:{uid}:{esc_name}:%",
+            f"cd:ftexp:{uid}:{esc_name}:%",
+            f"cd:autofail:{uid}:{esc_name}:%",
+            f"cd:cpu:{uid}:{esc_name}:%",
+            f"cd:cf:{uid}:{esc_name}:%",
+            f"cd:bill:{uid}:{esc_name}:%",
+            f"cd:sched:{uid}:{esc_name}:%",
+        ):
+            _db.execute("DELETE FROM state WHERE k LIKE ? ESCAPE '\\'", (prefix,))
 
 
 # ---- short callback tokens (Telegram callback_data <= 64 bytes) ----
@@ -243,6 +272,7 @@ def user_settings(uid):
         "al_usage": g("al_usage") == "1",
         "al_5xx": g("al_5xx") == "1",
         "al_ec2": g("al_ec2") == "1",
+        "al_drift": g("al_drift") == "1",
         "alert_cf_pct": int(g("alert_cf_pct")),
         "alert_cpu_pct": int(g("alert_cpu_pct")),
         "bill_alert_usd": float(g("bill_alert_usd")),
@@ -259,16 +289,32 @@ def get_state(k, default=None):
 def set_state(k, v): _x("INSERT OR REPLACE INTO state VALUES(?,?)", (k, str(v)))
 def del_state(k): _x("DELETE FROM state WHERE k=?", (k,))
 
+def can_send_alert(key, cooldown_sec=86400):
+    now = int(time.time())
+    with _lock:
+        r = _db.execute("SELECT v FROM state WHERE k=?", (f"cd:{key}",)).fetchone()
+        if r:
+            try:
+                if now - int(r[0]) < cooldown_sec:
+                    return False
+            except ValueError:
+                pass
+    return True
+
+def mark_alert_sent(key):
+    set_state(f"cd:{key}", str(int(time.time())))
+
 def alert_recently_sent(key, cooldown_sec=86400):
     now = int(time.time())
-    prev = get_state(f"cd:{key}")
-    if prev:
-        try:
-            if now - int(prev) < cooldown_sec:
-                return True
-        except ValueError:
-            pass
-    set_state(f"cd:{key}", str(now))
+    with _lock:
+        r = _db.execute("SELECT v FROM state WHERE k=?", (f"cd:{key}",)).fetchone()
+        if r:
+            try:
+                if now - int(r[0]) < cooldown_sec:
+                    return True
+            except ValueError:
+                pass
+        _db.execute("INSERT OR REPLACE INTO state VALUES(?,?)", (f"cd:{key}", str(now)))
     return False
 
 
@@ -284,15 +330,30 @@ def get_audit(uid, limit=20):
     return [{"ts": r[0], "acc": r[1], "action": r[2], "detail": r[3]} for r in rows]
 
 
-# ---- WAL-safe SQLite backup ----
-def backup_bytes():
+# ---- WAL-safe SQLite backup (per-user isolated when multiple admins exist) ----
+def backup_bytes(only_uid=None):
     with _lock:
+        isolate = only_uid is not None and len(all_users()) > 1
         fd, tmp_path = tempfile.mkstemp(suffix=".db")
         os.close(fd)
         try:
             dst = sqlite3.connect(tmp_path)
             try:
-                _db.backup(dst)
+                if not isolate:
+                    _db.backup(dst)
+                else:
+                    dst.executescript(SCHEMA)
+                    for tbl in ("owners", "accounts", "tokens", "watches", "settings", "audit_log", "schedules"):
+                        rows = _db.execute(f"SELECT * FROM {tbl} WHERE uid=?", (only_uid,)).fetchall()
+                        if rows:
+                            ph = ",".join("?" for _ in rows[0])
+                            dst.executemany(f"INSERT OR REPLACE INTO {tbl} VALUES({ph})", rows)
+                    st_rows = _db.execute("SELECT k, v FROM state").fetchall()
+                    needle = f":{only_uid}:"
+                    filtered = [(k, v) for k, v in st_rows if needle in k or k.endswith(f":{only_uid}")]
+                    if filtered:
+                        dst.executemany("INSERT OR REPLACE INTO state VALUES(?,?)", filtered)
+                    dst.commit()
             finally:
                 dst.close()
             with open(tmp_path, "rb") as f:

@@ -1,68 +1,104 @@
-# AWS Control Bot — CloudFront & EC2 Manager (v5 Ultra Modular)
+# AWS Control Bot — CloudFront & EC2 Manager (v5 Ultra)
 
-Bot ya Telegram ya kusimamia **AWS CloudFront**, **EC2**, **Free Tier**, na **Usalama** kwenye accounts nyingi, ndani ya **Docker** (au `systemd + venv`).
+Bot ya Telegram ya kusimamia **AWS CloudFront**, **EC2**, **Free Tier**, na **Usalama** ndani ya **Docker** (au `systemd + venv`).
 
 ## ✨ Vipengele vya v5 Ultra
-- **UI Themes & Health Score:** Classic Pro, Minimalist, High-Contrast, Health Score Badges, timestamps (`Live / Cache`).
-- **CloudFront Full Pro:** Data + 10M Requests, 7-day Sparklines, Traffic Forecasting, Origin & Edge Latency Tester, 1-Click Clone, Multi-Origin Failover & Smart 5xx Auto-Failover, HTTP/3, Read Timeout, Custom Headers, Geo Restriction, WAF WebACL, ACM SSL, Purge, Backup/Restore.
-- **EC2 Full Pro:** Multi-Region Scan, Start Auto-DNS Prompt, Auto-Schedule (Sleep/Wake EAT), Multi-SG Paginated Firewall (1-Click Lock-to-CF + TCP/UDP + Custom IP/CIDR), Elastic IP, Snapshots, Launch Templates, SSM.
-- **Free Tier + Cost Protection:** EC2 750h & EBS 30GB + Billing Free Tier API + Live USD Bill Watchdog + Zombie Resource Hunter.
-- **1-Click Security Audit:** Ports hatari `0.0.0.0/0` na CloudFront zisizolazimisha HTTPS (`Lock → CF`, `Close`, `Force HTTPS`).
+- **UI Themes & Health Score:** Classic Pro, Minimalist, High-Contrast, timestamps (`Live / Cache`).
+- **CloudFront Full Pro:** Data + 10M Requests, 7-day Sparklines, Traffic Forecasting, Latency Tester, 1-Click Clone, Multi-Origin & Smart 5xx Auto-Failover, HTTP/3, Headers, Geo, WAF, ACM SSL, Purge, Backup/Restore.
+- **EC2 Full Pro:** Multi-Region Scan, Auto-DNS, Auto-Schedule (EAT), Multi-SG Firewall (Lock-to-CF + TCP/UDP + IP/CIDR), Elastic IP, Snapshots, Launch Templates, SSM.
+- **Free Tier & Cost Protection:** EC2 750h & EBS 30GB + Billing Free Tier API + Live USD Watchdog + Zombie Hunter.
+- **1-Click Security Audit:** Ports hatari `0.0.0.0/0` + CloudFront Force HTTPS.
 - **Quick Search (`/find`), Bulk Actions & Inventory CSV.**
 
 ---
 
-## 🆕 1. Kuweka Kwenye VPS Mpya (Kutoka GitHub — Fresh Install)
+## 🆕 1. Kuweka Kwenye VPS Mpya (Repo ni **Private**)
 
-### A. Kama repo ni **Private**, tengeneza deploy key ya SSH
+### A. Tengeneza SSH Deploy Key kwenye VPS mpya
 ```bash
-apt-get update -y && apt-get install -y git curl
-ssh-keygen -t ed25519 -C "cfbot-vps-mpya" -f ~/.ssh/cfbot_deploy -N ""
+apt-get update -y
+apt-get install -y git curl openssh-client
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+
+ssh-keygen -t ed25519 \
+  -C "cfbot-vps-mpya" \
+  -f ~/.ssh/cfbot_deploy \
+  -N ""
+
 cat ~/.ssh/cfbot_deploy.pub
 ```
-Weka public key kwenye: **GitHub → `Kabut27/Cfbot` → Settings → Deploy keys → Add deploy key** *(tiki Allow write access kama unataka auto-sync)*.
+Nakili mstari wote (`ssh-ed25519 ...`) kisha weka kwenye GitHub:
+1. Fungua: **https://github.com/Kabut27/Cfbot/settings/keys**
+2. Bonyeza **Add deploy key**
+3. Title: `cfbot-vps-mpya`
+4. Paste key kwenye kisanduku cha **Key**
+5. Tiki **Allow write access** *(muhimu kwa auto-sync)*
+6. Bonyeza **Add key**
 
-### B. Clone na deploy kwa amri moja
+### B. Clone na Deploy
 ```bash
+ssh-keyscan github.com >> ~/.ssh/known_hosts
+
 GIT_SSH_COMMAND="ssh -i ~/.ssh/cfbot_deploy -o IdentitiesOnly=yes" \
   git clone git@github.com:Kabut27/Cfbot.git /root/cfbot
+
 cd /root/cfbot
-git config core.sshCommand "ssh -i /root/.ssh/cfbot_deploy -o IdentitiesOnly=yes"
-sudo bash deploy.sh              # Docker mode (default)
-# au kwa RAM ndogo:
-sudo bash deploy.sh --no-docker  # systemd + venv mode
+git config core.sshCommand \
+  "ssh -i /root/.ssh/cfbot_deploy -o IdentitiesOnly=yes"
+
+sudo bash deploy.sh
+# Au kwa RAM ndogo (bila Docker):
+# sudo bash deploy.sh --no-docker
 ```
-*(Kama `.env` haipo, `deploy.sh` itafungua `install.sh` na kuuliza `BOT_TOKEN`, kisha kutengeneza encryption key na kuwasha bot.)*
+*(Kama `.env` haipo, `deploy.sh` itafungua `install.sh`, kuuliza `BOT_TOKEN`, na kutengeneza encryption key.)*
+
+### C. Njia Mbadala: Private Repo kwa HTTPS + Token (bila SSH)
+1. GitHub → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
+2. Chagua repo **`Cfbot`** pekee → Permissions: **Contents = Read and write**.
+3. Kwenye VPS:
+```bash
+git clone https://github.com/Kabut27/Cfbot.git /root/cfbot
+# Username: Kabut27
+# Password: <weka token yako>
+cd /root/cfbot && sudo bash deploy.sh
+```
+
+### D. Washa Two-Way GitHub Auto-Sync (kila dakika 2)
+Baada ya hatua B (ukishatiki **Allow write access** kwenye Deploy Key):
+```bash
+cd /root/cfbot
+sudo bash setup_git_sync.sh
+```
 
 ---
 
 ## ♻️ 2. Kuhamia VPS Mpya Bila Kupoteza Accounts (Migration)
 
-> **Muhimu:** `.env` ina encryption key (Fernet) ya kusoma AWS credentials ndani ya `data/`. **Lazima** uhamishe `.env` na `data/` pamoja!
+> **Muhimu:** `.env` ina encryption key (Fernet) ya kusoma AWS credentials kwenye `data/`. **Lazima** uhamishe `.env` na `data/` pamoja!
 
 ```bash
-# 1. Kwenye VPS ya zamani (simamisha kwanza ili data iwe safi):
+# 1. VPS ya zamani (simamisha kwanza):
 cd /root/cfbot && docker compose down
-scp -r /root/cfbot/.env /root/cfbot/data root@IP_YA_VPS_MPYA:/root/cfbot/
+scp -r .env data root@IP_YA_VPS_MPYA:/root/cfbot/
 
-# 2. Kwenye VPS mpya (baada ya git clone /root/cfbot):
+# 2. VPS mpya (baada ya git clone /root/cfbot):
 cd /root/cfbot && sudo bash deploy.sh
 ```
-*(Usiache VPS zote mbili zikiwa zimewashwa na `BOT_TOKEN` moja ili kuepuka `409 Conflict`.)*
+*(Usiache VPS mbili zikiwa na `BOT_TOKEN` moja ili kuepuka `409 Conflict`.)*
 
 ---
 
 ## 🔄 3. Ku-update & Amri za Kila Siku
 ```bash
 cd /root/cfbot
-sudo bash deploy.sh              # Vuta GitHub + AST check + build + healthcheck + auto-rollback
-sudo bash deploy.sh --no-pull    # Deploy code iliyopo VPS bila kuvuta GitHub
-docker compose ps                # Hali ya container
-docker compose logs -f --tail=50 # Logs za moja kwa moja
-docker compose restart           # Restart bot
+sudo bash deploy.sh               # Pull + AST + build + healthcheck + rollback
+sudo bash deploy.sh --no-pull     # Deploy local bila pull
+docker compose ps                 # Hali ya bot
+docker compose logs -f --tail=50  # Logs
+docker compose restart            # Restart
 ```
 
-### Logs za Two-Way GitHub Auto-Sync (kama umeweka timer)
+### Logs za Auto-Sync
 ```bash
 journalctl -u cfbot-git-sync.service -n 30 --no-pager
 systemctl status cfbot-git-sync.timer
